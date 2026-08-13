@@ -1,0 +1,19 @@
+# PyInstaller 빌드 산출물
+build_out/
+build_tmp/
+build/
+dist/
+*.spec
+
+# 배포용 압축본은 Releases 로 올리고 저장소에는 두지 않는다
+releases/
+
+# 파이썬
+__pycache__/
+*.pyc
+*.pyo
+
+# 편집기
+.vscode/
+.idea/
+*.swp
