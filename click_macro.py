@@ -490,36 +490,50 @@ class App:
 
     # ── 예약 한 칸의 상태 갱신 및 발사 판단 ──────────────────
 
-    def _slot_target(self, slot):
+    def _slot_fire_at(self, slot):
+        """이 칸이 실제로 클릭할 표준시 시각.
+
+        날짜를 넘길지는 '목표 시각'이 아니라 '실제 클릭 시각'로 판단해야 한다.
+        마진이 +50ms 면 목표가 지난 뒤에도 50ms 동안은 아직 쓰기 전인데,
+        목표 기준으로 넘겨버리면 대기 중이던 클릭이 취소된다.
+        """
         hh, mm = int(slot.var_h.get()), int(slot.var_m.get())
         ss, ms = int(slot.var_s.get()), int(slot.var_ms.get())
         if not (0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59 and 0 <= ms <= 999):
             raise ValueError("범위 초과")
         now = self.sync.now()
         lt = time.localtime(now)
-        base = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday,
-                            hh, mm, ss, 0, 0, -1)) + ms / 1000
-        if base <= now:                       # 이미 지났으면 다음 날로
-            base += 86400
-        return base
+        fire_at = (time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday,
+                                hh, mm, ss, 0, 0, -1))
+                   + ms / 1000 + slot.offset_ms() / 1000.0)
+        if fire_at <= now:                    # 클릭 시각까지 지났으면 다음 날로
+            fire_at += 86400
+        return fire_at
 
     def _tick_slot(self, slot):
         wall = time.time()
         try:
-            fire_at = self._slot_target(slot) + slot.offset_ms() / 1000.0
+            fire_at = self._slot_fire_at(slot)
         except ValueError:
             slot.lbl.config(text="입력 확인", fg="#c33")
             slot.last_key = None
             return
 
         key = round(fire_at, 3)
-        if key != slot.last_key:              # 설정이 바뀌었다
+        if key != slot.last_key:
+            # 하루가 넘어간 것과 사용자가 값을 바꿌 것을 구별한다. 전자라면
+            # 이미 슐 칸이 내일 저혼자 다시 쓰는 일이 없어야 한다.
+            rolled = (slot.last_key is not None
+                      and abs(key - slot.last_key - 86400) < 0.05)
             slot.last_key = key
-            slot.last_edit = wall
-            slot.fired_key = None
-            if slot.abort is not None:        # 예약돼 있던 클릭은 취소
-                slot.abort.set()
-                slot.abort = None
+            if rolled:
+                slot.fired_key = key
+            else:                             # 사용자가 설정을 바꿨 경우
+                slot.last_edit = wall
+                slot.fired_key = None
+                if slot.abort is not None:    # 예약돼 있던 클릭은 취소
+                    slot.abort.set()
+                    slot.abort = None
 
         if wall < slot.hold_until:            # 직전 결과를 잠시 유지
             return
