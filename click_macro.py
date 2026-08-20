@@ -11,6 +11,8 @@ NTP 동기화 기반 정밀 클릭 매크로 (Windows)
 표준 라이브러리만 사용한다. (tkinter / ctypes / socket / struct / threading)
 """
 
+VERSION = "1.0.2"
+
 import ctypes
 import ctypes.wintypes as wintypes
 import queue
@@ -170,9 +172,6 @@ COARSE_MARGIN_S = 0.030  # 그 앞 30ms는 짧은 sleep 반복
 DRIFT_PPM = 29.2        # 이 PC 의 단조 시계 드리프트 실측치
 STALE_SYNC_S = 600      # 이보다 오래되면 재동기화 경고 (10분 ≈ 17.5ms 드리프트)
 GRID_S = 30             # 목표를 맞출 초 격자 (:00 / :30)
-GRID_LEAD_S = 3.0       # '다음 00s/30s' 가 건너뛰는 최소 거리.
-                        # 여유를 주려는 값이 아니라 기술적 하한이다 — 0 으로 두면
-                        # 0.2초 뒤 격자점이 잡혀 MIN_ARM_LEAD_S 에 걸려 발사가 안 된다.
 MIN_ARM_LEAD_S = 2.0    # 이보다 임박한 목표는 예약을 거부한다
 
 
@@ -194,6 +193,12 @@ def precise_wait_until(sync, target_epoch, abort):
 
 SPAWN_LEAD_S = 3.0      # 이만큼 남았을 때 클릭 스레드를 띄운다
 SETTLE_S = 2.0          # 시각 칸을 만진 뒤 이만큼 지나야 발사를 허용한다
+
+# '다음 00s/30s' 가 건너뛰는 최소 거리. 여유를 주려는 값이 아니라 기술적 하한이다.
+# 예약은 SETTLE_S 가 지난 뒤에야 허용되고 MIN_ARM_LEAD_S 안쪽은 거부되므로,
+# 목표가 그 둘의 합보다 가까우면 두 조건을 같이 만족할 틈이 없어 영영 못 쏜다.
+GRID_LEAD_S = SETTLE_S + MIN_ARM_LEAD_S + 1.0
+
 LOG_MIN_LINES = 4       # 기록칸 최소 높이
 LOG_MAX_LINES = 40      # 이보다 길어지면 그때부터 스크롤
 
@@ -245,7 +250,7 @@ class Slot:
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("정밀 클릭 매크로 — NTP 동기화")
+        root.title(f"정밀 클릭 매크로 — NTP 동기화  v{VERSION}")
         root.resizable(False, False)
 
         self.sync = None
@@ -493,8 +498,8 @@ class App:
     def _slot_fire_at(self, slot):
         """이 칸이 실제로 클릭할 표준시 시각.
 
-        날짜를 넘길지는 '목표 시각'이 아니라 '실제 클릭 시각'로 판단해야 한다.
-        마진이 +50ms 면 목표가 지난 뒤에도 50ms 동안은 아직 쓰기 전인데,
+        날짜를 넘길지는 '목표 시각'이 아니라 '실제 클릭 시각'으로 판단해야 한다.
+        마진이 +50ms 면 목표가 지난 뒤에도 50ms 동안은 아직 쏘기 전인데,
         목표 기준으로 넘겨버리면 대기 중이던 클릭이 취소된다.
         """
         hh, mm = int(slot.var_h.get()), int(slot.var_m.get())
@@ -521,14 +526,14 @@ class App:
 
         key = round(fire_at, 3)
         if key != slot.last_key:
-            # 하루가 넘어간 것과 사용자가 값을 바꿌 것을 구별한다. 전자라면
-            # 이미 슐 칸이 내일 저혼자 다시 쓰는 일이 없어야 한다.
+            # 하루가 넘어간 것과 사용자가 값을 바꾼 것을 구별한다. 전자라면
+            # 이미 쏜 칸이 내일 저 혼자 다시 쏘는 일이 없어야 한다.
             rolled = (slot.last_key is not None
                       and abs(key - slot.last_key - 86400) < 0.05)
             slot.last_key = key
             if rolled:
                 slot.fired_key = key
-            else:                             # 사용자가 설정을 바꿨 경우
+            else:                             # 사용자가 설정을 바꾼 경우
                 slot.last_edit = wall
                 slot.fired_key = None
                 if slot.abort is not None:    # 예약돼 있던 클릭은 취소
@@ -620,7 +625,9 @@ class App:
         if not self.sync:
             self.log("먼저 NTP 동기화를 하세요.")
             return
-        t = self.sync.now() + GRID_LEAD_S
+        # 하한은 목표 시각이 아니라 '실제 클릭 시각'에 걸어야 한다. 보정값이
+        # 음수면 그만큼 당겨져 예약이 성립하는 창을 놓칠 수 있다.
+        t = self.sync.now() + GRID_LEAD_S - slot.offset_ms() / 1000.0
         t = -(-t // GRID_S) * GRID_S          # 다음 격자점으로 올림
         lt = time.localtime(t)
         slot.var_h.set(f"{lt.tm_hour:02d}")
